@@ -2,17 +2,58 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="theme-color" content="#f3eee4">
   <title>town</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Gaegu:wght@400;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="fonts/nanum-pen-script.css">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #f3eee4; }
+  </style>
 </head>
 <body>
   <canvas id="game"></canvas>
+
+  <div id="topbar">
+    <button id="menuBtn" class="chip" aria-label="menu">· · ·</button>
+    <button id="exit" class="chip" hidden>back outside</button>
+  </div>
   <div id="clock"></div>
-  <button id="exit" hidden>back outside</button>
-  <script src="game.js"></script>
+  <div id="hint" hidden></div>
+  <div id="toast" hidden></div>
+
+  <div id="menu" hidden>
+    <div class="menu-card">
+      <button data-act="redraw">redraw something</button>
+      <button data-act="reset">start over</button>
+      <button data-act="close">close</button>
+    </div>
+  </div>
+
+  <div id="title">
+    <div class="t-name">town</div>
+    <div class="t-sub">tap anywhere to begin</div>
+  </div>
+
+  <script>
+    // Load everything with a fresh version tag, so updates are never stuck in the browser cache.
+    (function () {
+      var v = Date.now();
+      var css = document.createElement("link");
+      css.rel = "stylesheet";
+      css.href = "style.css?v=" + v;
+      document.head.appendChild(css);
+      ["draw.js", "update.js", "game.js"].reduce(function (p, src) {
+        return p.then(function () {
+          return new Promise(function (resolve) {
+            var s = document.createElement("script");
+            s.src = src + "?v=" + v;
+            s.onload = resolve;
+            document.body.appendChild(s);
+          });
+        });
+      }, Promise.resolve());
+    })();
+  </script>
 </body>
 </html>

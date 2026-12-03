@@ -1,275 +1,270 @@
-// town — a quiet street made of hand-drawn pictures.
-// Drawings live in art/. Anything not drawn yet shows as a grey outline.
-// The layout and every line of dialogue live in town.json.
+// town — you draw everyone you meet.
+// Walk down the street; each time you reach someone or something new,
+// a drawing window opens and your drawing becomes that thing.
+// Drawings are kept in this browser (IndexedDB). Layout and lines live in town.json.
 
 (() => {
   const H = 540;            // logical scene height
   const GROUND = 450;       // where feet touch the street
-  const MIN_VIEW_W = 380;   // on narrow phones, keep at least this much street visible
+  const MIN_VIEW_W = 380;
   const PAPER = "#f3eee4";
   const INK = "#4a443c";
-  const GHOST = "#b5ada0";  // placeholder outline colour
+  const GHOST = "#b5ada0";
+  const FONT = '"Nanum Pen Script", "Gaegu", cursive';
 
-  const canvas = document.getElementById("game");
+  const $ = (id) => document.getElementById(id);
+  const canvas = $("game");
   const ctx = canvas.getContext("2d");
-  const clockEl = document.getElementById("clock");
-  const exitBtn = document.getElementById("exit");
+  const clockEl = $("clock"), exitBtn = $("exit"), menuBtn = $("menuBtn"), menuEl = $("menu");
+  const hintEl = $("hint"), toastEl = $("toast"), titleEl = $("title");
 
   const params = new URLSearchParams(location.search);
+  const resumed = (() => {
+    try { return JSON.parse(sessionStorage.getItem("town-resume") || "null"); } catch (e) { return null; }
+  })();
+  sessionStorage.removeItem("town-resume");
 
   let town, dpr = 1, scale = 1, viewW = 960, offY = 0, camX = 0;
-  let mode = "town";           // "town" | "inside"
+  let mode = "title";             // "title" | "town" | "inside"
   let insideHouse = null;
-  let fade = 0, fadeDir = 0, fadeThen = null;
-  let bubbles = [];
-  let hearts = [];
-  let elapsed = 0;
-  let startT = 0.08;
+  let iris = null;                // circle-wipe transition
+  let bubbles = [], hearts = [];
+  let elapsed = 0, startT = 0.08, clockTime = 0;
+  let busy = false;               // drawing window or an encounter in progress
+  let meeting = null;
+  let redrawMode = false;
+  let pointerDown = false;
   const keys = {};
-  const bg = {};
+  let player, people = [], pets = [], houses = [];
 
-  // ---------- loading drawings ----------
+  // ---------- saved drawings ----------
 
-  function loadImg(src) {
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => resolve(null);
-      img.src = src;
-    });
+  const Store = (() => {
+    let db = null;
+    const memory = new Map();
+    function req(r) { return new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+    return {
+      async open() {
+        try {
+          const r = indexedDB.open("town", 1);
+          r.onupgradeneeded = () => r.result.createObjectStore("drawings");
+          db = await req(r);
+        } catch (e) { db = null; }
+      },
+      async get(key) {
+        if (!db) return memory.get(key) || null;
+        return (await req(db.transaction("drawings").objectStore("drawings").get(key))) || null;
+      },
+      async put(key, blob) {
+        memory.set(key, blob);
+        if (db) await req(db.transaction("drawings", "readwrite").objectStore("drawings").put(blob, key));
+      },
+      async clear() {
+        memory.clear();
+        if (db) await req(db.transaction("drawings", "readwrite").objectStore("drawings").clear());
+      },
+    };
+  })();
+
+  // Crop a drawing to the part that was actually drawn on.
+  function trim(bitmap) {
+    const c = document.createElement("canvas");
+    c.width = bitmap.width; c.height = bitmap.height;
+    const g = c.getContext("2d");
+    g.drawImage(bitmap, 0, 0);
+    const d = g.getImageData(0, 0, c.width, c.height).data;
+    let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+    for (let y = 0; y < c.height; y += 2) {
+      for (let x = 0; x < c.width; x += 2) {
+        if (d[(y * c.width + x) * 4 + 3] > 8) {
+          if (x < x0) x0 = x; if (x > x1) x1 = x;
+          if (y < y0) y0 = y; if (y > y1) y1 = y;
+        }
+      }
+    }
+    if (x1 < 0) return null;
+    const pad = 6;
+    x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad);
+    x1 = Math.min(c.width, x1 + pad); y1 = Math.min(c.height, y1 + pad);
+    const out = document.createElement("canvas");
+    out.width = x1 - x0; out.height = y1 - y0;
+    out.getContext("2d").drawImage(c, x0, y0, out.width, out.height, 0, 0, out.width, out.height);
+    return out;
   }
 
-  async function loadSet(folder, id, names) {
-    const set = {};
-    await Promise.all(names.map(async (n) => {
-      set[n] = await loadImg(`art/${folder}/${id}_${n}.png`);
-    }));
-    set.walk = [1, 2, 3, 4].map((k) => set["walk_" + k]).filter(Boolean);
-    return set;
-  }
+  // ---------- things in the world ----------
 
-  const MOVER_FRAMES = ["idle", "walk_1", "walk_2", "walk_3", "walk_4"];
-  const PET_FRAMES = [...MOVER_FRAMES, "sit", "sleep"];
-  const HOUSE_FRAMES = ["front", "inside", "light"];
-
-  // ---------- characters ----------
-
-  class Mover {
+  class Thing {
     constructor(def, kind) {
       this.def = def;
       this.kind = kind;
       this.id = def.id;
       this.name = def.name || def.id;
+      this.key = kind === "player" ? "me" : `${kind}:${def.id}`;
       this.x = def.x;
-      this.h = def.height || (kind === "pet" ? 70 : 150);
-      this.speed = def.speed || (kind === "pet" ? 70 : 45);
-      this.dir = 1;
-      this.moving = false;
-      this.animT = Math.random() * 10;
-      this.target = null;
-      this.state = "pause";
-      this.timer = 1 + Math.random() * 3;
-      this.lineIndex = 0;
-      this.jump = 0;
-      this.art = {};
+      this.seed = Math.random() * 100;
+      this.sprite = null;          // { img, w, h }
+      this.full = null;            // the untrimmed drawing, for redrawing
+      this.appear = 1;
+      if (kind === "house") {
+        this.boxW = def.width || 280;
+        this.boxH = def.height || 300;
+        this.inside = { key: `inside:${def.id}`, full: null, appear: 1 };
+      } else {
+        this.boxH = def.height || (kind === "pet" ? 80 : 150);
+        this.boxW = this.boxH * (kind === "pet" ? 1.9 : 1.1);
+        this.speed = def.speed || (kind === "pet" ? 75 : 48);
+        this.vx = 0;
+        this.dir = 1;
+        this.phase = 0;
+        this.moving = false;
+        this.target = null;
+        this.state = "pause";
+        this.timer = 1 + Math.random() * 3;
+        this.lineIndex = 0;
+        this.jump = 0;
+      }
     }
 
-    width() {
-      const img = this.art.idle;
-      if (img) return img.width * this.h / img.height;
-      return this.kind === "pet" ? this.h * 1.3 : this.h * 0.45;
+    get w() { return this.sprite ? this.sprite.w : this.boxW * (this.kind === "house" ? 1 : 0.6); }
+    get h() { return this.sprite ? this.sprite.h : this.boxH; }
+
+    async setDrawing(blob, animate) {
+      const bitmap = await createImageBitmap(blob);
+      const img = trim(bitmap);
+      if (!img) return;
+      const k = Math.min(this.boxW / img.width, this.boxH / img.height);
+      this.full = bitmap;
+      this.sprite = { img, w: img.width * k, h: img.height * k };
+      this.appear = animate ? 0 : 1;
     }
 
     hit(wx, wy) {
-      const w = Math.max(this.width(), 60);
-      return Math.abs(wx - this.x) < w / 2 + 10 && wy > GROUND - this.h - 20 && wy < GROUND + 20;
+      const w = Math.max(this.w, 60);
+      return Math.abs(wx - this.x) < w / 2 + 12 && wy > GROUND - this.h - 24 && wy < GROUND + 24;
     }
-
-    walkToward(x, dt) {
-      const dx = x - this.x;
-      if (Math.abs(dx) < 3) { this.moving = false; return true; }
-      this.dir = Math.sign(dx);
-      this.x += this.dir * Math.min(Math.abs(dx), this.speed * dt);
-      this.moving = true;
-      return false;
-    }
-
-    frame() {
-      const a = this.art;
-      if (this.kind === "pet" && !this.moving) {
-        if (this.state === "sleep" && a.sleep) return a.sleep;
-        if (this.state === "sit" && a.sit) return a.sit;
-      }
-      if (this.moving && a.walk && a.walk.length) {
-        return a.walk[Math.floor(this.animT * 7) % a.walk.length];
-      }
-      return a.idle;
-    }
-
-    draw() {
-      const img = this.frame();
-      // gentle bob when walking without walk frames
-      const bob = this.moving && !(this.art.walk && this.art.walk.length)
-        ? -Math.abs(Math.sin(this.animT * 9)) * 4 : 0;
-      const lift = -Math.sin(Math.min(this.jump, 1) * Math.PI) * 18;
-      if (img) {
-        const w = img.width * this.h / img.height;
-        ctx.save();
-        ctx.translate(this.x, GROUND + bob + lift);
-        ctx.scale(this.dir, 1);
-        ctx.drawImage(img, -w / 2, -this.h, w, this.h);
-        ctx.restore();
-      } else if (this.kind === "pet") {
-        ghostPet(this, lift);
-      } else {
-        ghostPerson(this, bob);
-      }
-    }
-
-    headY() { return GROUND - this.h - 10; }
   }
 
-  // ---------- placeholder outlines ----------
+  const ease = {
+    outBack: (t) => { const c = 1.7; return 1 + (c + 1) * Math.pow(t - 1, 3) + c * Math.pow(t - 1, 2); },
+    inCubic: (t) => t * t * t,
+    outCubic: (t) => 1 - Math.pow(1 - t, 3),
+  };
 
-  function ghostStyle() {
-    ctx.strokeStyle = GHOST;
-    ctx.lineWidth = 2.5;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
+  // Smooth speed changes: speed up and slow down instead of snapping.
+  function accelerate(m, desired, dt, acc) {
+    const dv = desired - m.vx;
+    const step = acc * dt;
+    m.vx += Math.max(-step, Math.min(step, dv));
+    m.x = Math.max(30, Math.min(town.worldWidth - 30, m.x + m.vx * dt));
+    m.moving = Math.abs(m.vx) > 6;
+    if (m.moving) {
+      m.dir = Math.sign(m.vx);
+      m.phase += Math.abs(m.vx) * dt / (m.h * 0.13);
+    }
   }
 
-  function ghostLabel(text, x, y) {
-    ctx.fillStyle = GHOST;
-    ctx.font = "16px Gaegu, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(text, x, y);
+  function approach(m, goal, dt, speed, acc) {
+    const dx = goal - m.x;
+    const desired = Math.sign(dx) * Math.min(speed, Math.abs(dx) * 2.6);
+    accelerate(m, desired, dt, acc);
+    return Math.abs(dx) < 5 && Math.abs(m.vx) < 25;
   }
 
-  function ghostPerson(p, bob) {
-    const h = p.h, x = p.x, base = GROUND + bob;
-    const r = h * 0.12;
-    const swing = p.moving ? Math.sin(p.animT * 9) * h * 0.09 : 0;
-    ghostStyle();
-    ctx.beginPath();
-    ctx.arc(x, base - h + r, r, 0, Math.PI * 2);
-    // body
-    ctx.moveTo(x, base - h + r * 2);
-    ctx.lineTo(x, base - h * 0.4);
-    // arms
-    ctx.moveTo(x - h * 0.16 - swing * 0.5, base - h * 0.5);
-    ctx.lineTo(x, base - h * 0.7);
-    ctx.lineTo(x + h * 0.16 + swing * 0.5, base - h * 0.5);
-    // legs
-    ctx.moveTo(x - swing, base);
-    ctx.lineTo(x, base - h * 0.4);
-    ctx.lineTo(x + swing, base);
-    ctx.stroke();
-    ghostLabel(p.name, x, GROUND + 26);
-  }
+  // ---------- drawing things on screen ----------
 
-  function ghostPet(p, lift) {
-    const h = p.h, x = p.x, base = GROUND + lift, d = p.dir;
-    const sleeping = p.state === "sleep" && !p.moving;
-    const sitting = p.state === "sit" && !p.moving;
-    const step = p.moving ? Math.sin(p.animT * 12) * 6 : 0;
-    ghostStyle();
-    ctx.beginPath();
+  function drawMover(m) {
+    if (!m.sprite) return drawGhost(m);
+    const { img, w, h } = m.sprite;
+    const a = m.appear < 1 ? Math.max(0.01, ease.outBack(m.appear)) : 1;
+    const walk = m.moving ? Math.min(1, Math.abs(m.vx) / 60) : 0;
+    const rot = Math.sin(m.phase) * 0.065 * walk + Math.sin(clockTime * 1.3 + m.seed) * 0.012 * (1 - walk);
+    const bob = -Math.abs(Math.sin(m.phase)) * 6 * walk;
+    const breathe = 1 + Math.sin(clockTime * 2 + m.seed) * 0.012 * (1 - walk);
+    const lift = -Math.sin(Math.min(m.jump, 1) * Math.PI) * 20;
+    const sleeping = m.kind === "pet" && m.state === "sleep" && !m.moving;
+    ctx.save();
+    ctx.translate(m.x, GROUND + bob + lift);
+    ctx.rotate(rot);
+    ctx.scale(a, a * (sleeping ? 0.88 : breathe));
+    ctx.drawImage(img, -w / 2, -h, w, h);
+    ctx.restore();
     if (sleeping) {
-      ctx.ellipse(x, base - h * 0.28, h * 0.6, h * 0.28, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ghostLabel("z", x + d * h * 0.5, base - h * 0.7);
-    } else {
-      const bodyY = base - h * (sitting ? 0.42 : 0.5);
-      ctx.ellipse(x, bodyY, h * 0.48, h * 0.24, sitting ? -d * 0.4 : 0, 0, Math.PI * 2);
-      ctx.moveTo(x + d * h * 0.78, base - h * 0.78);
-      ctx.arc(x + d * h * 0.55, base - h * 0.78, h * 0.23, 0, Math.PI * 2);
-      // legs
-      if (!sitting) {
-        ctx.moveTo(x - h * 0.3 + step, base); ctx.lineTo(x - h * 0.3, bodyY + h * 0.15);
-        ctx.moveTo(x + h * 0.3 - step, base); ctx.lineTo(x + h * 0.3, bodyY + h * 0.15);
-      }
-      // tail
-      ctx.moveTo(x - d * h * 0.46, bodyY);
-      ctx.quadraticCurveTo(x - d * h * 0.75, bodyY - h * 0.1, x - d * h * 0.7, bodyY - h * 0.4);
-      ctx.stroke();
+      ctx.fillStyle = INK;
+      ctx.globalAlpha = 0.6;
+      ctx.font = `24px ${FONT}`;
+      ctx.textAlign = "center";
+      const z = (clockTime * 0.6 + m.seed) % 1;
+      ctx.fillText("z", m.x + w * 0.35 + z * 12, GROUND - h - z * 24);
+      ctx.globalAlpha = 1;
     }
-    ghostLabel(p.name, x, GROUND + 26);
-  }
-
-  function houseWindows(hs) {
-    const w = hs.width, h = hs.height, left = hs.x - w / 2, top = GROUND - h * 0.68;
-    return [
-      { x: left + w * 0.14, y: top + h * 0.12, w: w * 0.2, h: h * 0.16 },
-      { x: left + w * 0.66, y: top + h * 0.12, w: w * 0.2, h: h * 0.16 },
-    ];
-  }
-
-  function doorRect(hs) {
-    const w = hs.width, h = hs.height;
-    return { x: hs.x - w * 0.11, y: GROUND - h * 0.34, w: w * 0.22, h: h * 0.34 };
-  }
-
-  function ghostHouse(hs) {
-    const w = hs.width, h = hs.height, left = hs.x - w / 2;
-    const wallTop = GROUND - h * 0.68;
-    ghostStyle();
-    ctx.beginPath();
-    ctx.rect(left, wallTop, w, h * 0.68);
-    ctx.moveTo(left - 14, wallTop);
-    ctx.lineTo(hs.x, GROUND - h);
-    ctx.lineTo(left + w + 14, wallTop);
-    ctx.closePath();
-    const d = doorRect(hs);
-    ctx.rect(d.x, d.y, d.w, d.h);
-    for (const win of houseWindows(hs)) ctx.rect(win.x, win.y, win.w, win.h);
-    ctx.stroke();
-    ghostLabel(hs.name, hs.x, wallTop + h * 0.1);
-  }
-
-  // ---------- houses ----------
-
-  function houseHit(hs, wx, wy) {
-    return Math.abs(wx - hs.x) < hs.width / 2 && wy > GROUND - hs.height && wy < GROUND + 10;
   }
 
   function drawHouse(hs) {
-    const img = hs.art.front;
-    if (img) {
-      ctx.drawImage(img, hs.x - hs.width / 2, GROUND - hs.height, hs.width, hs.height);
-    } else {
-      ghostHouse(hs);
-    }
-  }
-
-  function drawHouseLight(hs, night) {
-    if (night <= 0) return;
+    if (!hs.sprite) return drawGhost(hs);
+    const { img, w, h } = hs.sprite;
+    const a = hs.appear < 1 ? Math.max(0.01, ease.outBack(hs.appear)) : 1;
     ctx.save();
-    ctx.globalAlpha = night;
-    if (hs.art.light) {
-      ctx.drawImage(hs.art.light, hs.x - hs.width / 2, GROUND - hs.height, hs.width, hs.height);
-    } else if (!hs.art.front) {
-      ctx.fillStyle = "rgba(255, 214, 140, 0.85)";
-      for (const win of houseWindows(hs)) ctx.fillRect(win.x + 2, win.y + 2, win.w - 4, win.h - 4);
-    }
+    ctx.translate(hs.x, GROUND);
+    ctx.scale(a, a);
+    ctx.drawImage(img, -w / 2, -h, w, h);
     ctx.restore();
   }
 
-  // ---------- background ----------
-
-  function drawLayer(img, parallax, y, h) {
-    const w = img.width * h / img.height;
-    const shift = camX * (1 - parallax);
-    const start = Math.floor((camX - shift) / w) - 1;
-    for (let i = start; i * w + shift < camX + viewW + w; i++) {
-      ctx.drawImage(img, i * w + shift, y, w + 1, h);
-    }
+  function drawHouseGlow(hs, night) {
+    if (!hs.sprite || night <= 0) return;
+    const r = hs.sprite.w * 0.7;
+    const cy = GROUND - hs.sprite.h * 0.3;
+    const g = ctx.createRadialGradient(hs.x, cy, 0, hs.x, cy, r);
+    g.addColorStop(0, `rgba(255, 205, 130, ${0.38 * night})`);
+    g.addColorStop(1, "rgba(255, 205, 130, 0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(hs.x - r, cy - r, r * 2, r * 2);
   }
 
-  function drawFar() {
-    if (bg.far) return drawLayer(bg.far, 0.3, 0, GROUND);
-    ghostStyle();
+  // Not drawn yet: a faint dashed outline with a question mark.
+  function drawGhost(t) {
+    const isMeeting = meeting && meeting.thing === t;
+    const pulse = isMeeting ? 0.9 : 0.4 + Math.sin(clockTime * 2 + t.seed) * 0.12;
+    const wob = isMeeting ? Math.sin(clockTime * 18) * 2 : 0;
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    ctx.strokeStyle = GHOST;
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = "round";
+    ctx.setLineDash([8, 9]);
+    ctx.translate(t.x + wob, GROUND);
+    ctx.beginPath();
+    const h = t.boxH;
+    if (t.kind === "house") {
+      const w = t.boxW;
+      ctx.moveTo(-w / 2, 0); ctx.lineTo(-w / 2, -h * 0.66); ctx.lineTo(0, -h); ctx.lineTo(w / 2, -h * 0.66); ctx.lineTo(w / 2, 0);
+    } else if (t.kind === "pet") {
+      ctx.ellipse(0, -h * 0.42, h * 0.75, h * 0.42, 0, 0, Math.PI * 2);
+    } else {
+      ctx.arc(0, -h + h * 0.14, h * 0.14, 0, Math.PI * 2);
+      ctx.moveTo(-h * 0.2, 0);
+      ctx.quadraticCurveTo(-h * 0.24, -h * 0.62, 0, -h * 0.7);
+      ctx.quadraticCurveTo(h * 0.24, -h * 0.62, h * 0.2, 0);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = GHOST;
+    ctx.font = `${isMeeting ? 44 : 34}px ${FONT}`;
+    ctx.textAlign = "center";
+    ctx.fillText("?", 0, -h * (t.kind === "house" ? 0.4 : 0.38) + 12);
+    ctx.restore();
+  }
+
+  function lineStyle(alpha) {
+    ctx.strokeStyle = GHOST;
+    ctx.globalAlpha = alpha;
     ctx.lineWidth = 2;
-    ctx.globalAlpha = 0.55;
+    ctx.lineCap = "round";
+  }
+
+  function drawBackground() {
+    lineStyle(0.5);                     // far hills
     const shift = camX * 0.7;
     ctx.beginPath();
     for (let x = camX - 40; x < camX + viewW + 40; x += 8) {
@@ -278,34 +273,31 @@
       x === camX - 40 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
     }
     ctx.stroke();
+    lineStyle(1);                       // the street
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    const s = Math.floor(camX / 10) * 10 - 20;
+    for (let x = s; x < camX + viewW + 20; x += 10) {
+      const y = GROUND + Math.sin(x / 61) * 1.5;
+      x === s ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.stroke();
     ctx.globalAlpha = 1;
   }
 
-  function drawGround() {
-    if (bg.ground) return drawLayer(bg.ground, 1, GROUND - 10, H - GROUND + 10);
-    ghostStyle();
-    ctx.beginPath();
-    for (let x = Math.max(0, camX - 20); x < camX + viewW + 20; x += 10) {
-      const y = GROUND + Math.sin(x / 61) * 1.5;
-      x <= Math.max(0, camX - 20) ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-  }
-
   function drawNear() {
-    if (bg.near) return drawLayer(bg.near, 1.25, GROUND - 40, H - GROUND + 40);
-    ghostStyle();
-    ctx.lineWidth = 2;
+    lineStyle(0.9);
     const shift = -camX * 0.25;
     ctx.beginPath();
     for (let i = Math.floor((camX - shift) / 140) - 1; i * 140 + shift < camX + viewW + 140; i++) {
-      const x = i * 140 + shift + ((i * 53) % 40);
+      const x = i * 140 + shift + (((i * 53) % 40) + 40) % 40;
       const y = H - 18;
       ctx.moveTo(x - 6, y); ctx.lineTo(x - 10, y - 14);
       ctx.moveTo(x, y); ctx.lineTo(x, y - 20);
       ctx.moveTo(x + 6, y); ctx.lineTo(x + 11, y - 13);
     }
     ctx.stroke();
+    ctx.globalAlpha = 1;
   }
 
   // ---------- time of day ----------
@@ -320,11 +312,7 @@
     [0.94, 22, 28, 70, 0.55],
     [1.00, 255, 205, 160, 0.20],
   ];
-
-  function dayT() {
-    return (startT + elapsed / (town.dayLengthSeconds || 360)) % 1;
-  }
-
+  const dayT = () => (startT + elapsed / (town.dayLengthSeconds || 360)) % 1;
   function tintAt(t) {
     for (let i = 0; i < TINTS.length - 1; i++) {
       const a = TINTS[i], b = TINTS[i + 1];
@@ -335,25 +323,14 @@
     }
     return TINTS[0].slice(1);
   }
+  const phase = (t) => (t < 0.2 ? "morning" : t < 0.52 ? "day" : t < 0.68 ? "evening" : "night");
+  const nightness = (t) => (t > 0.6 ? Math.max(0, Math.min(1, (tintAt(t)[3] - 0.25) / 0.25)) : 0);
 
-  function phase(t) {
-    if (t < 0.2) return "morning";
-    if (t < 0.52) return "day";
-    if (t < 0.68) return "evening";
-    return "night";
-  }
+  // ---------- speech ----------
 
-  function nightness(t) {
-    const a = tintAt(t)[3];
-    const isDark = t > 0.6;
-    return isDark ? Math.max(0, Math.min(1, (a - 0.25) / 0.25)) : 0;
-  }
-
-  // ---------- speech bubbles ----------
-
-  function say(text, x, y, ownerKey) {
-    bubbles = bubbles.filter((b) => b.owner !== ownerKey);
-    bubbles.push({ text, x, y, owner: ownerKey, t: 3.8 });
+  function say(text, x, y, owner) {
+    bubbles = bubbles.filter((b) => b.owner !== owner);
+    bubbles.push({ text, x, y, owner, t: 4, age: 0 });
   }
 
   function wrap(text, maxW) {
@@ -362,40 +339,40 @@
     let line = "";
     for (const w of words) {
       const test = line ? line + " " + w : w;
-      if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; }
-      else line = test;
+      if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = w; } else line = test;
     }
     if (line) lines.push(line);
     return lines;
   }
 
   function drawBubble(b) {
-    ctx.font = "20px Gaegu, sans-serif";
-    const lines = wrap(b.text, 210);
-    const lh = 22;
-    const w = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 28;
+    ctx.font = `28px ${FONT}`;
+    const lines = wrap(b.text, 230);
+    const lh = 26;
+    const w = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 30;
     const h = lines.length * lh + 16;
-    const x = b.x - w / 2, y = b.y - h - 14;
-    const alpha = Math.min(1, b.t * 3);
+    const pop = Math.min(1, ease.outBack(Math.min(1, b.age * 4)));
     ctx.save();
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = Math.min(1, b.t * 3);
+    ctx.translate(b.x, b.y);
+    ctx.scale(pop, pop);
+    const x = -w / 2, y = -h - 14;
     ctx.fillStyle = "#fffcf5";
     ctx.strokeStyle = INK;
     ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.roundRect(x, y, w, h, 14);
-    ctx.moveTo(b.x - 7, y + h);
-    ctx.lineTo(b.x - 2, y + h + 12);
-    ctx.lineTo(b.x + 7, y + h);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = "#fffcf5";
-    ctx.fillRect(b.x - 6, y + h - 2, 12, 3);
+    ctx.beginPath();
+    ctx.moveTo(-7, y + h - 1); ctx.lineTo(-2, y + h + 12); ctx.lineTo(7, y + h - 1);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillRect(-6, y + h - 3, 12, 3);
     ctx.fillStyle = INK;
     ctx.textAlign = "center";
-    ctx.textBaseline = "top";
-    lines.forEach((l, i) => ctx.fillText(l, b.x, y + 8 + i * lh));
-    ctx.textBaseline = "alphabetic";
+    ctx.textBaseline = "middle";
+    lines.forEach((l, i) => ctx.fillText(l, 0, y + 8 + lh / 2 + i * lh));
     ctx.restore();
   }
 
@@ -404,7 +381,7 @@
     ctx.save();
     ctx.globalAlpha = Math.min(1, hh.t * 2);
     ctx.strokeStyle = "#c46a5e";
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.moveTo(x, y + s);
     ctx.bezierCurveTo(x - s * 1.6, y - s * 0.2, x - s * 0.6, y - s * 1.3, x, y - s * 0.3);
@@ -413,34 +390,82 @@
     ctx.restore();
   }
 
-  // ---------- world ----------
+  // ---------- meeting and drawing ----------
 
-  let player, people = [], pets = [], houses = [];
+  function padText(t) {
+    if (t.kind === "player") return { title: "draw yourself", sub: t.def.meet || "This is you." };
+    const fallback = { person: "Someone is here. Who are they?", pet: "Something small is here.", house: "There's a building here." };
+    return { title: `draw ${t.name}`, sub: t.def.meet || fallback[t.kind] };
+  }
+
+  function aspectFor(t) {
+    if (t.kind === "house") return t.boxW / t.boxH;
+    if (t.kind === "pet") return 4 / 3;
+    return 3 / 4;
+  }
+
+  async function drawFor(t, { cancelable = false } = {}) {
+    busy = true;
+    const blob = await DrawPad.open({ ...padText(t), aspect: aspectFor(t), initial: t.full, cancelable });
+    if (blob) {
+      await t.setDrawing(blob, true);
+      Store.put(t.key, blob);
+    }
+    meeting = null;
+    busy = false;
+    if (blob && t.kind === "person") setTimeout(() => { if (!busy) talkTo(t); }, 700);
+    if (blob && t.kind === "pet") setTimeout(() => { if (!busy) petPet(t); }, 700);
+  }
+
+  async function drawInsideFor(hs, cancelable) {
+    busy = true;
+    const blob = await DrawPad.open({
+      title: `inside ${hs.name}`, sub: "What does it look like in here?",
+      aspect: 16 / 10, initial: hs.inside.full, cancelable,
+    });
+    if (blob) {
+      hs.inside.full = await createImageBitmap(blob);
+      hs.inside.appear = 0;
+      Store.put(hs.inside.key, blob);
+    }
+    busy = false;
+    if (hs.inside.full) showCaption();
+  }
+
+  function checkEncounter() {
+    if (busy || mode !== "town" || iris || !player.sprite) return;
+    let best = null, bestD = Infinity;
+    for (const t of [...pets, ...people, ...houses]) {
+      if (t.sprite) continue;
+      const d = Math.abs(t.x - player.x);
+      if (d < t.boxW / 2 + 170 && d < bestD) { best = t; bestD = d; }
+    }
+    if (best) {
+      meeting = { thing: best, t: 0 };
+      busy = true;
+      player.target = null;
+    }
+  }
+
+  // ---------- talking, petting, houses ----------
 
   function nextLine(p) {
-    const ph = phase(dayT());
     const L = p.def.lines || {};
-    const pool = [...(L[ph] || []), ...(L.all || [])];
+    const pool = [...(L[phase(dayT())] || []), ...(L.all || [])];
     const list = pool.length ? pool : (L.day || ["..."]);
-    const line = list[p.lineIndex % list.length];
-    p.lineIndex++;
-    return line;
+    return list[p.lineIndex++ % list.length];
   }
 
   function talkTo(p) {
     p.state = "talk";
     p.timer = 4.5;
-    p.moving = false;
-    p.dir = Math.sign(player.x - p.x) || 1;
-    player.dir = -p.dir;
-    say(nextLine(p), p.x, p.headY(), p.id);
+    say(nextLine(p), p.x, GROUND - p.h - 10, p.id);
   }
 
   function petPet(p) {
     p.jump = 0.001;
     p.state = "follow";
     p.timer = 15;
-    p.dir = Math.sign(player.x - p.x) || 1;
     hearts.push({ x: p.x, y: GROUND - p.h - 6, t: 1.4 });
     const says = p.def.says || [];
     if (says.length) say(says[p.lineIndex++ % says.length], p.x, GROUND - p.h - 30, p.id);
@@ -450,200 +475,302 @@
     player.target = { x: Math.max(30, Math.min(town.worldWidth - 30, x)), then };
   }
 
-  function interactWith(thing) {
-    if (thing.kind === "person") {
-      const side = Math.sign(player.x - thing.x) || -1;
-      goTo(thing.x + side * (thing.width() / 2 + 45), () => talkTo(thing));
-      if (thing.state !== "talk") { thing.state = "pause"; thing.timer = 3; thing.moving = false; }
-    } else if (thing.kind === "pet") {
-      const side = Math.sign(player.x - thing.x) || -1;
-      goTo(thing.x + side * (thing.width() / 2 + 30), () => petPet(thing));
-      if (thing.state !== "follow") { thing.state = "sit"; thing.timer = 3; thing.moving = false; }
-    } else if (thing.kind === "house") {
-      goTo(thing.x, () => enterHouse(thing));
+  function interactWith(t) {
+    const side = Math.sign(player.x - t.x) || -1;
+    if (t.kind === "person") {
+      goTo(t.x + side * (t.w / 2 + 50), () => talkTo(t));
+      if (t.state !== "talk") { t.state = "wait"; t.timer = 3; }
+    } else if (t.kind === "pet") {
+      goTo(t.x + side * (t.w / 2 + 35), () => petPet(t));
+      if (t.state !== "follow") { t.state = "sit"; t.timer = 3; }
+    } else if (t.kind === "house") {
+      goTo(t.x, () => enterHouse(t));
     }
   }
 
-  function updatePerson(p, dt) {
-    p.timer -= dt;
-    const [a, b] = p.def.route || [p.def.x, p.def.x];
-    if (p.state === "talk" || p.state === "pause") {
-      p.moving = false;
-      if (p.timer <= 0) {
-        p.state = "walk";
-        p.goal = a + Math.random() * (b - a);
-      }
-    } else if (p.state === "walk") {
-      if (p.walkToward(p.goal, dt)) { p.state = "pause"; p.timer = 2 + Math.random() * 5; }
-    }
+  function screenPoint(wx, wy) {
+    return { x: (wx - camX) * scale, y: wy * scale + offY };
   }
 
-  function updatePet(p, dt) {
-    p.timer -= dt;
-    if (p.jump > 0) { p.jump += dt * 2.5; if (p.jump >= 1) p.jump = 0; }
-    const [a, b] = p.def.area || [p.def.x - 200, p.def.x + 200];
-    if (p.state === "follow") {
-      const want = player.x - player.dir * 70;
-      if (Math.abs(want - p.x) > 20) {
-        p.speed = Math.abs(want - p.x) > 150 ? 200 : 110;
-        p.walkToward(want, dt);
-      } else { p.moving = false; p.dir = player.dir; }
-      if (p.timer <= 0) { p.state = "sit"; p.timer = 4; p.moving = false; }
-      return;
-    }
-    p.speed = p.def.speed || 70;
-    if (p.state === "wander") {
-      if (p.walkToward(p.goal, dt)) p.timer = 0;
-    }
-    if (p.timer <= 0) {
-      const night = phase(dayT()) === "night";
-      const r = Math.random();
-      if (r < (night ? 0.5 : 0.15)) { p.state = "sleep"; p.timer = 8 + Math.random() * 10; p.moving = false; }
-      else if (r < 0.55) { p.state = "sit"; p.timer = 2 + Math.random() * 4; p.moving = false; }
-      else { p.state = "wander"; p.goal = a + Math.random() * (b - a); p.timer = 12; }
-    }
+  function enterHouse(hs) {
+    const door = screenPoint(hs.x, GROUND - hs.h * 0.2);
+    startIris(door, () => {
+      mode = "inside";
+      insideHouse = hs;
+      bubbles = [];
+      return { x: canvas.width / 2, y: canvas.height / 2 };
+    }, () => {
+      if (!hs.inside.full) drawInsideFor(hs, false);
+      else showCaption();
+    });
   }
 
-  function updatePlayer(dt) {
-    let dirKey = 0;
-    if (keys.ArrowLeft || keys.a) dirKey -= 1;
-    if (keys.ArrowRight || keys.d) dirKey += 1;
-    if (dirKey) {
-      player.target = null;
-      player.dir = dirKey;
-      player.x = Math.max(30, Math.min(town.worldWidth - 30, player.x + dirKey * player.speed * dt));
-      player.moving = true;
-    } else if (player.target) {
-      if (player.walkToward(player.target.x, dt)) {
-        const then = player.target.then;
-        player.target = null;
-        if (then) then();
-      }
-    } else {
-      player.moving = false;
-    }
+  function leaveHouse() {
+    if (busy || iris || mode !== "inside") return;
+    const hs = insideHouse;
+    startIris({ x: canvas.width / 2, y: canvas.height / 2 }, () => {
+      mode = "town";
+      insideHouse = null;
+      bubbles = [];
+      player.x = hs.x;
+      player.vx = 0;
+      snapCamera();
+      return screenPoint(hs.x, GROUND - hs.h * 0.2);
+    });
   }
 
-  function nearestThing() {
-    let best = null, bestD = 150;
-    for (const t of [...pets, ...people]) {
-      const d = Math.abs(t.x - player.x);
-      if (d < bestD) { best = t; bestD = d; }
-    }
-    if (best) return best;
-    for (const hs of houses) if (Math.abs(hs.x - player.x) < hs.width * 0.25) return hs;
-    return null;
+  function showCaption() {
+    if (!insideHouse || !insideHouse.def.inside) return;
+    const r = insideRect();
+    say(insideHouse.def.inside, r.x + r.w / 2, r.y + r.h - 20, "room");
   }
-
-  // ---------- inside a house ----------
 
   function insideRect() {
-    const img = insideHouse.art.inside;
+    const img = insideHouse && insideHouse.inside.full;
     const aspect = img ? img.width / img.height : 1.6;
-    const top = 60, margin = 24;
+    const top = 70, margin = 24;
     let w = viewW - margin * 2, h = w / aspect;
     if (h > H - top - margin) { h = H - top - margin; w = h * aspect; }
     return { x: (viewW - w) / 2, y: top + (H - top - margin - h) / 2, w, h };
   }
 
-  function itemRect(item, r) {
-    return { x: r.x + item.x * r.w, y: r.y + item.y * r.h, w: item.w * r.w, h: item.h * r.h };
-  }
-
   function drawInside() {
     const r = insideRect();
-    const img = insideHouse.art.inside;
-    if (img) {
-      ctx.drawImage(img, r.x, r.y, r.w, r.h);
-    } else {
-      ghostStyle();
-      ctx.beginPath();
-      ctx.rect(r.x, r.y, r.w, r.h);
-      ctx.moveTo(r.x, r.y + r.h * 0.82);
-      ctx.lineTo(r.x + r.w, r.y + r.h * 0.82);
-      ctx.stroke();
-      ghostLabel(`inside the ${insideHouse.name}`, r.x + r.w / 2, r.y + 30);
-      ctx.setLineDash([6, 6]);
-      ctx.beginPath();
-      for (const it of insideHouse.def.items || []) {
-        const ir = itemRect(it, r);
-        ctx.rect(ir.x, ir.y, ir.w, ir.h);
-      }
-      ctx.stroke();
-      ctx.setLineDash([]);
-      for (const it of insideHouse.def.items || []) {
-        const ir = itemRect(it, r);
-        ghostLabel(it.name, ir.x + ir.w / 2, ir.y + ir.h / 2 + 5);
+    const room = insideHouse.inside;
+    ctx.save();
+    if (room.full) {
+      ctx.globalAlpha = room.appear < 1 ? Math.max(0.01, ease.outCubic(room.appear)) : 1;
+      ctx.fillStyle = "#fffdf8";
+      ctx.fillRect(r.x, r.y, r.w, r.h);
+      ctx.drawImage(room.full, r.x, r.y, r.w, r.h);
+    }
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = GHOST;
+    ctx.lineWidth = 2;
+    if (!room.full) ctx.setLineDash([8, 9]);
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    ctx.restore();
+  }
+
+  // ---------- circle-wipe transition ----------
+
+  function startIris(from, swap, after) {
+    iris = { stage: "close", t: 0, at: from, swap, after };
+  }
+
+  function updateIris(dt) {
+    if (!iris) return;
+    iris.t += dt / 0.55;
+    if (iris.t >= 1) {
+      if (iris.stage === "close") {
+        iris.at = (iris.swap && iris.swap()) || iris.at;
+        iris.stage = "open";
+        iris.t = 0;
+      } else {
+        const after = iris.after;
+        iris = null;
+        if (after) after();
       }
     }
   }
 
-  function enterHouse(hs) {
-    transition(() => {
-      mode = "inside";
-      insideHouse = hs;
-      bubbles = [];
-      exitBtn.hidden = false;
-    });
+  function drawIris() {
+    if (!iris) return;
+    const { x, y } = iris.at;
+    const maxR = Math.hypot(Math.max(x, canvas.width - x), Math.max(y, canvas.height - y)) + 4;
+    const k = iris.stage === "close" ? 1 - ease.inCubic(Math.min(1, iris.t)) : ease.outCubic(Math.min(1, iris.t));
+    const r = Math.max(0, maxR * k);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = PAPER;
+    ctx.beginPath();
+    ctx.rect(0, 0, canvas.width, canvas.height);
+    ctx.arc(x, y, r, 0, Math.PI * 2, true);
+    ctx.fill("evenodd");
+    if (r > 1) {
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 2 * dpr;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
   }
 
-  function leaveHouse() {
-    transition(() => {
-      mode = "town";
-      player.x = insideHouse.x;
-      player.dir = 1;
-      insideHouse = null;
-      bubbles = [];
-      exitBtn.hidden = true;
-    });
+  // ---------- updates ----------
+
+  function updatePlayer(dt) {
+    if (!player.sprite) return;
+    const kdir = (keys.ArrowRight || keys.d ? 1 : 0) - (keys.ArrowLeft || keys.a ? 1 : 0);
+    if (busy) {
+      accelerate(player, 0, dt, 1000);
+    } else if (kdir) {
+      player.target = null;
+      accelerate(player, kdir * player.speed, dt, 900);
+    } else if (player.target) {
+      if (approach(player, player.target.x, dt, player.speed, 900)) {
+        player.vx = 0;
+        player.moving = false;
+        const then = player.target.then;
+        player.target = null;
+        if (then) then();
+      }
+    } else {
+      accelerate(player, 0, dt, 1000);
+    }
   }
 
-  function transition(fn) {
-    if (fadeDir) return;
-    fadeDir = 1;
-    fadeThen = fn;
+  function updatePerson(p, dt) {
+    if (!p.sprite) return;
+    if (p.appear < 1) p.appear = Math.min(1, p.appear + dt * 1.6);
+    p.timer -= dt;
+    const [a, b] = p.def.route || [p.def.x, p.def.x];
+    if (p.state === "walk") {
+      if (approach(p, p.goal, dt, p.speed, 160)) { p.state = "pause"; p.timer = 2 + Math.random() * 5; }
+      return;
+    }
+    accelerate(p, 0, dt, 200);
+    if (p.timer <= 0 && p.state !== "wait") { p.state = "walk"; p.goal = a + Math.random() * (b - a); }
+    if (p.timer <= -2) p.state = "pause";
   }
+
+  function updatePet(p, dt) {
+    if (!p.sprite) return;
+    if (p.appear < 1) p.appear = Math.min(1, p.appear + dt * 1.6);
+    if (p.jump > 0) { p.jump += dt * 2.5; if (p.jump >= 1) p.jump = 0; }
+    p.timer -= dt;
+    const [a, b] = p.def.area || [p.def.x - 200, p.def.x + 200];
+    if (p.state === "follow") {
+      const want = player.x - (player.dir || 1) * 75;
+      const far = Math.abs(want - p.x);
+      if (far > 18) approach(p, want, dt, far > 160 ? 210 : 120, 500);
+      else accelerate(p, 0, dt, 500);
+      if (p.timer <= 0) { p.state = "sit"; p.timer = 4; }
+      return;
+    }
+    if (p.state === "wander") {
+      if (approach(p, p.goal, dt, p.speed, 220)) p.timer = Math.min(p.timer, 0);
+    } else {
+      accelerate(p, 0, dt, 300);
+    }
+    if (p.timer <= 0) {
+      const night = phase(dayT()) === "night";
+      const r = Math.random();
+      if (r < (night ? 0.5 : 0.15)) { p.state = "sleep"; p.timer = 8 + Math.random() * 10; }
+      else if (r < 0.55) { p.state = "sit"; p.timer = 2 + Math.random() * 4; }
+      else { p.state = "wander"; p.goal = a + Math.random() * (b - a); p.timer = 14; }
+    }
+  }
+
+  function cameraTarget() {
+    let focus = player.x + player.vx * 0.35;
+    if (meeting) focus = (player.x + meeting.thing.x) / 2;
+    if (town.worldWidth <= viewW) return (town.worldWidth - viewW) / 2;
+    return Math.max(0, Math.min(town.worldWidth - viewW, focus - viewW / 2));
+  }
+  function snapCamera() { camX = cameraTarget(); }
 
   // ---------- input ----------
 
   function toWorld(e) {
-    const sx = e.clientX * dpr, sy = e.clientY * dpr;
-    const lx = sx / scale, ly = (sy - offY) / scale;
+    const lx = e.clientX * dpr / scale, ly = (e.clientY * dpr - offY) / scale;
     return mode === "town" ? { x: lx + camX, y: ly } : { x: lx, y: ly };
   }
 
+  function houseHit(hs, p) {
+    return Math.abs(p.x - hs.x) < hs.w / 2 && p.y > GROUND - hs.h && p.y < GROUND + 10;
+  }
+
+  function drawnThings() { return [player, ...pets, ...people, ...houses].filter((t) => t.sprite); }
+
   canvas.addEventListener("pointerdown", (e) => {
-    if (!town || fadeDir) return;
+    if (!town || mode === "title" || busy || iris) return;
     const p = toWorld(e);
     if (mode === "inside") {
-      const r = insideRect();
-      for (const it of insideHouse.def.items || []) {
-        const ir = itemRect(it, r);
-        if (p.x > ir.x && p.x < ir.x + ir.w && p.y > ir.y && p.y < ir.y + ir.h) {
-          say(it.line, ir.x + ir.w / 2, ir.y, "item");
-          return;
-        }
-      }
+      if (redrawMode) { setRedraw(false); drawInsideFor(insideHouse, true); return; }
+      showCaption();
       return;
     }
-    for (const pet of pets) if (pet.hit(p.x, p.y)) return interactWith(pet);
-    for (const person of people) if (person.hit(p.x, p.y)) return interactWith(person);
-    for (const hs of houses) if (houseHit(hs, p.x, p.y)) return interactWith(hs);
+    if (redrawMode) {
+      const t = drawnThings().find((d) => (d.kind === "house" ? houseHit(d, p) : d.hit(p.x, p.y)));
+      setRedraw(false);
+      if (t) drawFor(t, { cancelable: true });
+      return;
+    }
+    for (const t of [...pets, ...people]) if (t.sprite && t.hit(p.x, p.y)) return interactWith(t);
+    for (const hs of houses) if (hs.sprite && houseHit(hs, p)) return interactWith(hs);
+    pointerDown = true;
     goTo(p.x);
   });
+  canvas.addEventListener("pointermove", (e) => {
+    if (pointerDown && mode === "town" && !busy) goTo(toWorld(e).x);
+  });
+  const release = () => { pointerDown = false; };
+  addEventListener("pointerup", release);
+  addEventListener("pointercancel", release);
 
   addEventListener("keydown", (e) => {
+    if (DrawPad.isOpen()) return;
     keys[e.key] = true;
+    if (mode === "title" && (e.key === " " || e.key === "Enter")) { e.preventDefault(); return begin(); }
+    if (busy || iris) return;
     if (e.key === " " || e.key === "Enter") {
       e.preventDefault();
       if (mode === "inside") return leaveHouse();
-      const t = nearestThing();
-      if (t) interactWith(t);
+      let best = null, bestD = 150;
+      for (const t of [...pets, ...people]) {
+        const d = Math.abs(t.x - player.x);
+        if (t.sprite && d < bestD) { best = t; bestD = d; }
+      }
+      if (!best) best = houses.find((hs) => hs.sprite && Math.abs(hs.x - player.x) < hs.w * 0.3);
+      if (best) interactWith(best);
     }
-    if (e.key === "Escape" && mode === "inside") leaveHouse();
+    if (e.key === "Escape") { if (redrawMode) setRedraw(false); else leaveHouse(); }
   });
   addEventListener("keyup", (e) => { keys[e.key] = false; });
+  addEventListener("blur", () => { for (const k in keys) keys[k] = false; });
+
+  // stop the page from selecting, zooming or scrolling
+  ["contextmenu", "selectstart", "dragstart", "gesturestart", "dblclick"].forEach((ev) =>
+    document.addEventListener(ev, (e) => e.preventDefault()));
+  document.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
+
   exitBtn.addEventListener("click", leaveHouse);
+
+  // ---------- menu ----------
+
+  let resetArmed = false;
+  menuBtn.addEventListener("click", () => {
+    if (busy || iris || mode === "title") return;
+    menuEl.hidden = false;
+    resetArmed = false;
+    menuEl.querySelector('[data-act="reset"]').textContent = "start over";
+  });
+  menuEl.addEventListener("click", async (e) => {
+    const act = e.target.dataset && e.target.dataset.act;
+    if (act === "reset") {
+      if (!resetArmed) { resetArmed = true; e.target.textContent = "tap again to erase everything"; return; }
+      await Store.clear();
+      location.replace(location.pathname);
+      return;
+    }
+    menuEl.hidden = true;
+    if (act === "redraw") setRedraw(true);
+  });
+
+  function setRedraw(on) {
+    redrawMode = on;
+    hintEl.hidden = !on;
+    hintEl.textContent = mode === "inside" ? "tap the room to redraw it" : "tap something to redraw it";
+  }
+
+  // ---------- updates from GitHub ----------
+
+  function saveResume() {
+    sessionStorage.setItem("town-resume", JSON.stringify({
+      x: player.x, startT: dayT(), house: insideHouse ? insideHouse.id : null,
+    }));
+  }
+
+  // ---------- main loop ----------
 
   function resize() {
     dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -652,38 +779,39 @@
     scale = Math.min(canvas.height / H, canvas.width / MIN_VIEW_W);
     viewW = canvas.width / scale;
     offY = canvas.height - H * scale;
+    if (town && player) snapCamera();
   }
   addEventListener("resize", resize);
-
-  // ---------- main loop ----------
 
   let last = performance.now();
   function loop(now) {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
+    clockTime += dt;
     if (!params.has("t")) elapsed += dt;
-
-    // fade between town and inside
-    if (fadeDir === 1) {
-      fade += dt * 3.5;
-      if (fade >= 1) { fade = 1; fadeDir = -1; if (fadeThen) fadeThen(); fadeThen = null; }
-    } else if (fadeDir === -1) {
-      fade -= dt * 3.5;
-      if (fade <= 0) { fade = 0; fadeDir = 0; }
-    }
+    updateIris(dt);
 
     if (mode === "town") {
       updatePlayer(dt);
       people.forEach((p) => updatePerson(p, dt));
       pets.forEach((p) => updatePet(p, dt));
-      [player, ...people, ...pets].forEach((m) => { if (m.moving) m.animT += dt; });
-      // speech bubbles follow whoever is talking
+      houses.forEach((hs) => { if (hs.appear < 1) hs.appear = Math.min(1, hs.appear + dt * 1.4); });
+      if (player.appear < 1) player.appear = Math.min(1, player.appear + dt * 1.6);
+      checkEncounter();
+      if (meeting && !meeting.opened) {
+        meeting.t += dt;
+        if (meeting.t > 0.8) { meeting.opened = true; drawFor(meeting.thing); }
+      }
       for (const b of bubbles) {
         const who = [...people, ...pets].find((m) => m.id === b.owner);
-        if (who) { b.x = who.x; }
+        if (who) b.x = who.x;
       }
+      camX += (cameraTarget() - camX) * (1 - Math.exp(-dt * 4.5));
+    } else if (mode === "inside" && insideHouse.inside.appear < 1) {
+      insideHouse.inside.appear = Math.min(1, insideHouse.inside.appear + dt * 1.5);
     }
-    bubbles.forEach((b) => (b.t -= dt));
+
+    bubbles.forEach((b) => { b.t -= dt; b.age += dt; });
     bubbles = bubbles.filter((b) => b.t > 0);
     hearts.forEach((h) => (h.t -= dt));
     hearts = hearts.filter((h) => h.t > 0);
@@ -691,84 +819,106 @@
     const t = dayT();
     const [r, g, b, a] = tintAt(t);
     const night = nightness(t);
-    clockEl.textContent = phase(t);
-    clockEl.style.color = night > 0.3 && mode === "town" ? "#e8e1d3" : "#7a7164";
+    clockEl.textContent = mode === "title" ? "" : phase(t);
+    clockEl.style.color = night > 0.3 && mode === "town" ? "#ece5d6" : "#7a7164";
+    exitBtn.hidden = mode !== "inside";
 
-    // background paper
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = PAPER;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    if (mode === "town") {
-      const target = player.x - viewW / 2;
-      camX = town.worldWidth <= viewW ? (town.worldWidth - viewW) / 2
-        : Math.max(0, Math.min(town.worldWidth - viewW, target));
-      ctx.setTransform(scale, 0, 0, scale, -camX * scale, offY);
-      drawFar();
-      houses.forEach(drawHouse);
-      drawGround();
-      people.forEach((p) => p.draw());
-      pets.forEach((p) => p.draw());
-      player.draw();
-      drawNear();
-    } else {
+    if (mode === "inside") {
       ctx.setTransform(scale, 0, 0, scale, 0, offY);
       drawInside();
+    } else {
+      ctx.setTransform(scale, 0, 0, scale, -camX * scale, offY);
+      drawBackground();
+      houses.forEach(drawHouse);
+      people.forEach(drawMover);
+      pets.forEach(drawMover);
+      if (player.sprite) drawMover(player);
+      drawNear();
     }
 
-    // time-of-day wash over the whole screen
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (a > 0.005) {
-      ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${mode === "inside" ? a * 0.5 : a})`;
+      ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${mode === "inside" ? a * 0.45 : a})`;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
 
-    // lit windows and speech bubbles sit above the tint
-    if (mode === "town") {
-      ctx.setTransform(scale, 0, 0, scale, -camX * scale, offY);
-      houses.forEach((hs) => drawHouseLight(hs, night));
-      hearts.forEach(drawHeart);
-    } else {
+    if (mode === "inside") {
       ctx.setTransform(scale, 0, 0, scale, 0, offY);
+    } else {
+      ctx.setTransform(scale, 0, 0, scale, -camX * scale, offY);
+      houses.forEach((hs) => drawHouseGlow(hs, night));
+      hearts.forEach(drawHeart);
     }
     bubbles.forEach(drawBubble);
-
-    if (fade > 0) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.fillStyle = PAPER;
-      ctx.globalAlpha = fade;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.globalAlpha = 1;
-    }
+    drawIris();
 
     requestAnimationFrame(loop);
   }
 
   // ---------- start ----------
 
+  function begin() {
+    if (mode !== "title" || !player) return;
+    titleEl.classList.add("gone");
+    setTimeout(() => { titleEl.hidden = true; }, 750);
+    mode = "town";
+    if (!player.sprite) setTimeout(() => drawFor(player), 450);
+  }
+  titleEl.addEventListener("pointerdown", begin);
+
   async function start() {
     resize();
-    town = await (await fetch("town.json", { cache: "no-cache" })).json();
+    town = await (await fetch(`town.json?v=${Date.now()}`, { cache: "no-store" })).json();
 
     const presets = { morning: 0.08, day: 0.35, evening: 0.6, night: 0.82 };
     if (params.has("t")) startT = presets[params.get("t")] ?? (parseFloat(params.get("t")) || 0.08);
 
-    player = new Mover(town.player, "player");
+    player = new Thing(town.player, "player");
     player.speed = town.player.speed || 230;
-    people = town.people.map((d) => new Mover(d, "person"));
-    pets = town.pets.map((d) => new Mover(d, "pet"));
-    houses = town.houses.map((d) => ({ def: d, kind: "house", id: d.id, name: d.name || d.id,
-      x: d.x, width: d.width || 280, height: d.height || 300, art: {} }));
+    pets = town.pets.map((d) => new Thing(d, "pet"));
+    people = town.people.map((d) => new Thing(d, "person"));
+    houses = town.houses.map((d) => new Thing(d, "house"));
 
-    await Promise.all([
-      loadSet("people", player.id, MOVER_FRAMES).then((s) => (player.art = s)),
-      ...people.map((p) => loadSet("people", p.id, MOVER_FRAMES).then((s) => (p.art = s))),
-      ...pets.map((p) => loadSet("pets", p.id, PET_FRAMES).then((s) => (p.art = s))),
-      ...houses.map((h) => loadSet("houses", h.id, HOUSE_FRAMES).then((s) => (h.art = s))),
-      ...["far", "ground", "near"].map(async (n) => (bg[n] = await loadImg(`art/background/${n}.png`))),
-    ]);
+    await Store.open();
+    await Promise.all([player, ...pets, ...people, ...houses].map(async (t) => {
+      const blob = await Store.get(t.key);
+      if (blob) await t.setDrawing(blob, false);
+      if (t.kind === "house") {
+        const inside = await Store.get(t.inside.key);
+        if (inside) t.inside.full = await createImageBitmap(inside);
+      }
+    }));
+    try { await document.fonts.load(`28px ${FONT}`); } catch (e) {}
 
-    try { await document.fonts.load("20px Gaegu"); } catch (e) {}
+    if (resumed) {
+      player.x = resumed.x ?? player.x;
+      if (!params.has("t")) startT = resumed.startT ?? startT;
+      titleEl.hidden = true;
+      mode = "town";
+      const hs = houses.find((h) => h.id === resumed.house);
+      if (hs && hs.inside.full) { mode = "inside"; insideHouse = hs; }
+      if (!player.sprite) setTimeout(() => drawFor(player), 300);
+    }
+    snapCamera();
+    if (resumed) iris = { stage: "open", t: 0, at: { x: canvas.width / 2, y: canvas.height / 2 } };
+
+    AutoUpdate.start({
+      canReload: () => !busy && !iris && !DrawPad.isOpen() && menuEl.hidden,
+      notify: () => { toastEl.textContent = "a new version is here, updating..."; toastEl.hidden = false; },
+      reload: (version) => {
+        saveResume();
+        startIris({ x: canvas.width / 2, y: canvas.height / 2 }, () => {
+          const q = new URLSearchParams(location.search);
+          q.set("v", version);
+          location.replace(`${location.pathname}?${q}`);
+        });
+      },
+    });
+
     requestAnimationFrame((n) => { last = n; loop(n); });
   }
 
