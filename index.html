@@ -29,6 +29,7 @@
   <div id="menu" class="overlay" hidden>
     <div class="card menu-card">
       <button data-act="redraw">redraw something</button>
+      <button data-act="sound">sound: on</button>
       <button data-act="export">save to a file</button>
       <button data-act="import">load a save file</button>
       <button data-act="reset">start over</button>
@@ -64,7 +65,7 @@
       css.rel = "stylesheet";
       css.href = "style.css?v=" + v;
       document.head.appendChild(css);
-      ["draw.js", "save.js", "scenery.js", "update.js", "game.js"].reduce(function (p, src) {
+      ["audio.js", "draw.js", "save.js", "scenery.js", "update.js", "game.js"].reduce(function (p, src) {
         return p.then(function () {
           return new Promise(function (resolve) {
             var s = document.createElement("script");

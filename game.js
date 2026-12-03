@@ -37,6 +37,9 @@
   const keys = {};
   let player, people = [], pets = [], houses = [], decor = [];
   let carried = null;
+  let baseScale = 1, baseOffY = 0, zoom = 1;
+  let puffs = [];
+  let rain = 0, rainUntil = 0, nextRainRoll = 60;
   let state = freshState();
 
   function freshState() {
@@ -187,6 +190,7 @@
       this.full = img;
       this.sprite = fit(cut, this.boxW, this.boxH);
       this.appear = animate ? 0 : 1;
+      if (animate) Sound.pop();
     }
     hit(wx, wy) {
       if (this.kind === "house") return Math.abs(wx - this.x) < this.w / 2 && wy > GROUND - this.h && wy < GROUND + 10;
@@ -220,22 +224,52 @@
 
   // ---------- drawing the world ----------
 
+  // A new drawing is "drawn in" from the feet up, with a pencil line at the edge,
+  // then gives a little squash when it's finished.
+  function withReveal(appear, w, h, draw) {
+    if (appear >= 1) return draw();
+    const k = ease.outCubic(clamp01(appear / 0.8));
+    const bounce = appear > 0.8 ? Math.sin(((appear - 0.8) / 0.2) * Math.PI) * 0.07 : 0;
+    ctx.save();
+    ctx.scale(1 + bounce * 0.6, 1 - bounce);
+    ctx.beginPath();
+    ctx.rect(-w, -h * k - 3, w * 2, h * k + 10);
+    ctx.clip();
+    draw();
+    ctx.restore();
+    if (k < 0.99) {
+      const y = -h * k;
+      S.stroke(ctx, [[-w * 0.55, y + 2], [-w * 0.1, y - 1], [w * 0.55, y + 1]], { seed: Math.floor(clockTime * 24), amp: 2.2, width: 1.6, color: INK, alpha: 0.55, double: false });
+    }
+  }
+
+  function shadow(x, w, lift = 0, alpha = 0.1) {
+    const k = 1 - Math.min(0.5, Math.abs(lift) / 60);
+    ctx.save();
+    ctx.fillStyle = `rgba(44, 43, 39, ${alpha * k})`;
+    ctx.beginPath();
+    ctx.ellipse(x, GROUND + 3, w * 0.4 * k, 5.5 * k, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   function drawMover(m) {
     if (!m.sprite) return drawGhost(m);
-    const a = m.appear < 1 ? Math.max(0.01, ease.outBack(clamp01(m.appear))) : 1;
+    const talking = convo && convo.who === m && convo.bubble && convo.bubble.shown < convo.bubble.text.length;
     const walk = m.moving ? Math.min(1, Math.abs(m.vx) / 60) : 0;
     const w = m.sprite.w;
     const bend = Math.sin(m.phase) * w * 0.07 * walk + m.dir * w * 0.04 * walk
       + Math.sin(clockTime * 1.1 + m.seed) * w * 0.015 * (1 - walk);
     const sleeping = m.kind === "pet" && m.state === "sleep" && !m.moving;
-    const squash = walk * Math.abs(Math.sin(m.phase)) * 0.05 + (1 - walk) * Math.sin(clockTime * 2 + m.seed) * 0.02 + (sleeping ? 0.08 : 0);
-    const stretch = (sleeping ? 0.86 : 1) * (1 - walk * Math.abs(Math.sin(m.phase)) * 0.03);
+    const chatter = talking ? Math.abs(Math.sin(clockTime * 20)) : 0;
+    const squash = walk * Math.abs(Math.sin(m.phase)) * 0.05 + (1 - walk) * Math.sin(clockTime * 2 + m.seed) * 0.02 + (sleeping ? 0.08 : 0) + chatter * 0.05;
+    const stretch = (sleeping ? 0.86 : 1) * (1 - walk * Math.abs(Math.sin(m.phase)) * 0.03) * (1 - chatter * 0.035);
     const bob = -Math.abs(Math.sin(m.phase)) * 5 * walk;
     const lift = -Math.sin(clamp01(m.jump) * Math.PI) * 20;
+    shadow(m.x, w, lift + bob);
     ctx.save();
     ctx.translate(m.x, GROUND + bob + lift);
-    ctx.scale(a, a);
-    drawSoft(m.sprite, bend, squash, stretch);
+    withReveal(m.appear, w, m.sprite.h, () => drawSoft(m.sprite, bend, squash, stretch));
     ctx.restore();
     if (sleeping) {
       ctx.save();
@@ -251,11 +285,10 @@
 
   function drawHouse(hs) {
     if (!hs.sprite) return drawGhost(hs);
-    const a = hs.appear < 1 ? Math.max(0.01, ease.outBack(clamp01(hs.appear))) : 1;
+    shadow(hs.x, hs.sprite.w * 1.15, 0, 0.08);
     ctx.save();
     ctx.translate(hs.x, GROUND);
-    ctx.scale(a, a);
-    ctx.drawImage(hs.sprite.img, -hs.sprite.w / 2, -hs.sprite.h, hs.sprite.w, hs.sprite.h);
+    withReveal(hs.appear, hs.sprite.w, hs.sprite.h, () => ctx.drawImage(hs.sprite.img, -hs.sprite.w / 2, -hs.sprite.h, hs.sprite.w, hs.sprite.h));
     ctx.restore();
   }
 
@@ -290,6 +323,7 @@
   function addDecor(q, cut, animate) {
     const p = q.place;
     if (!p || p.eat) return;
+    if (animate) Sound.pop();
     decor = decor.filter((d) => d.q !== q.id);
     if (p.along) {
       p.along.forEach((x, i) => decor.push({ q: q.id, kind: "lantern", x, sprite: fit(cut, p.height * 1.3, p.height), seed: i * 13 + 3, appear: animate ? -i * 0.15 : 1 }));
@@ -304,11 +338,10 @@
   function drawGroundDecor() {
     for (const d of decor) {
       if (d.kind !== "ground") continue;
-      const a = d.appear < 1 ? Math.max(0.01, ease.outBack(clamp01(d.appear))) : 1;
+      shadow(d.x, d.sprite.w * 0.9, 0, 0.08);
       ctx.save();
       ctx.translate(d.x, GROUND);
-      ctx.scale(a, a);
-      drawSoft(d.sprite, Math.sin(clockTime * 0.8 + d.seed) * d.sprite.w * 0.025, 0);
+      withReveal(d.appear, d.sprite.w, d.sprite.h, () => drawSoft(d.sprite, Math.sin(clockTime * 0.8 + d.seed) * d.sprite.w * 0.025, 0));
       ctx.restore();
     }
   }
@@ -445,7 +478,7 @@
   function drawGuide() {
     const t = guideTarget();
     if (!t || !t.sprite) return;
-    const left = t.x < camX + 20, right = t.x > camX + viewW - 20;
+    const left = t.x < camX - 10, right = t.x > camX + viewW + 10;
     if (!left && !right) return;
     const x = left ? camX + 34 : camX + viewW - 34, y = GROUND - 175 + Math.sin(clockTime * 2.5) * 3;
     const d = left ? -1 : 1;
@@ -485,9 +518,25 @@
 
   // ---------- speech bubbles and conversations ----------
 
+  // Text types itself out; each couple of letters makes a little voice blip.
   function say(text, x, y, owner, dur = 4, more = false) {
     bubbles = bubbles.filter((b) => b.owner !== owner);
-    bubbles.push({ text, x, y, owner, t: dur, age: 0, more, seed: 1 + Math.floor(Math.random() * 900) });
+    const who = byId(owner);
+    const b = { text, x, y, owner, t: dur, age: 0, more, seed: 1 + Math.floor(Math.random() * 900), shown: 0, voice: who ? who.kind : null };
+    bubbles.push(b);
+    return b;
+  }
+
+  function typeBubbles(dt) {
+    for (const b of bubbles) {
+      if (b.shown >= b.text.length) continue;
+      const before = Math.floor(b.shown);
+      b.shown = Math.min(b.text.length, b.shown + dt * 40);
+      for (let i = before; i < Math.floor(b.shown); i++) {
+        const c = b.text[i];
+        if (i % 2 === 0 && /[A-Za-z0-9가-힣]/.test(c) && b.voice) Sound.voice(b.owner, b.voice);
+      }
+    }
   }
   function endBubble(owner) { for (const b of bubbles) if (b.owner === owner) b.t = Math.min(b.t, 0.3); }
 
@@ -526,8 +575,15 @@
     ctx.fillStyle = INK;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    lines.forEach((l, i) => ctx.fillText(l, 0, y + 9 + lh / 2 + i * lh));
-    if (b.more) {
+    let left = Math.floor(b.shown);
+    lines.forEach((l, i) => {
+      if (left <= 0) return;
+      const part = l.slice(0, left);
+      left -= l.length + 1;
+      ctx.textAlign = "left";
+      ctx.fillText(part, -ctx.measureText(l).width / 2, y + 9 + lh / 2 + i * lh);
+    });
+    if (b.more && b.shown >= b.text.length) {
       ctx.globalAlpha *= 0.5 + 0.5 * Math.sin(clockTime * 5);
       ctx.beginPath(); ctx.moveTo(w / 2 - 20, y + h - 13); ctx.lineTo(w / 2 - 12, y + h - 13); ctx.lineTo(w / 2 - 16, y + h - 8); ctx.fill();
     }
@@ -563,12 +619,15 @@
   }
   function showLine() {
     const a = anchorOf(convo.who), text = convo.lines[convo.i];
-    say(text, a.x, a.y, ownerOf(convo.who), 999, convo.i < convo.lines.length - 1);
+    convo.bubble = say(text, a.x, a.y, ownerOf(convo.who), 999, convo.i < convo.lines.length - 1);
     convo.t = 0;
-    convo.dur = Math.max(2.6, text.length * 0.07 + 1.2);
+    convo.dur = Math.max(1.8, text.length * 0.035 + 1.4);
   }
   function advance() {
-    if (!convo || convo.t < 0.25) return;
+    if (!convo) return;
+    const b = convo.bubble;
+    if (b && b.shown < b.text.length) { if (b.age > 0.15) b.shown = b.text.length; return; }
+    if (convo.t < 0.2) return;
     convo.i++;
     if (convo.i >= convo.lines.length) {
       const c = convo;
@@ -685,6 +744,7 @@
       const url = await savePad(blob, hs.inside.key);
       hs.inside.full = await loadImage(url);
       hs.inside.appear = 0;
+      Sound.pop();
     }
     if (hs.inside.full) showCaption();
   }
@@ -789,14 +849,19 @@
     }
     persist();
     toast(`done: ${q.journal}`);
+    Sound.chime();
+    if (q.weather === "rain") startRain(45);
     speak(who, q.done, () => {
       if (q.ending) maybeEnding();
       if (available(who.id) || deliveryFor(who.id)) setTimeout(() => { if (!isBusy()) talk(who); }, 400);
     });
   }
 
+  function startRain(seconds) { rainUntil = clockTime + seconds; }
+
   function nextLine(p) {
     const L = p.def.lines || {};
+    if (rain > 0.4 && L.rain && L.rain.length) return L.rain[p.lineIndex++ % L.rain.length];
     const pool = [...(L[phase(dayT())] || []), ...(L.all || [])];
     const list = pool.length ? pool : (L.day || ["..."]);
     return list[p.lineIndex++ % list.length];
@@ -807,6 +872,7 @@
 
   function petPet(p) {
     p.jump = 0.001;
+    if (p.def.sound === "meow") Sound.meow(); else Sound.bark();
     p.state = "follow";
     p.timer = keepsFollowing(p) ? Infinity : 15;
     hearts.push({ x: p.x, y: GROUND - p.h - 6, t: 1.4 });
@@ -845,6 +911,7 @@
   }
 
   function enterHouse(hs) {
+    Sound.door();
     startIris(screenPoint(hs.x, GROUND - hs.h * 0.2), () => {
       mode = "inside";
       insideHouse = hs;
@@ -912,7 +979,7 @@
 
   // ---------- circle-wipe transition ----------
 
-  function startIris(from, swap, after) { iris = { stage: "close", t: 0, at: from, swap, after }; }
+  function startIris(from, swap, after) { Sound.whoosh(); iris = { stage: "close", t: 0, at: from, swap, after }; }
 
   function updateIris(dt) {
     if (!iris) return;
@@ -965,11 +1032,36 @@
       moved = Math.abs(player.x - before);
     } else moved = accelerate(player, 0, dt, 1000);
     state.walked += moved;
+    const stepNow = Math.floor(player.phase / Math.PI);
+    if (player.moving && stepNow !== player.lastStep) {
+      player.lastStep = stepNow;
+      Sound.step(Math.min(1, Math.abs(player.vx) / 200));
+      if (stepNow % 2 === 0) puff(player.x - player.dir * player.w * 0.2, 1);
+    }
+    if (player.lastDir && Math.sign(player.vx) && Math.sign(player.vx) !== player.lastDir && Math.abs(player.vx) > 40) {
+      for (let i = 0; i < 3; i++) puff(player.x + (i - 1) * 8, 1.4);
+    }
+    if (Math.abs(player.vx) > 40) player.lastDir = Math.sign(player.vx);
+  }
+
+  function puff(x, size) {
+    puffs.push({ x: x + (Math.random() - 0.5) * 8, y: GROUND - 2, r: 3 * size, vx: (Math.random() - 0.5) * 20, t: 0, dur: 0.5 + Math.random() * 0.25, seed: Math.floor(Math.random() * 500) });
+  }
+
+  function drawPuffs(dt) {
+    for (const p of puffs) {
+      p.t += dt;
+      const k = p.t / p.dur;
+      p.x += p.vx * dt;
+      S.stroke(ctx, S.lumpy(p.x, p.y - k * 10, p.r + k * 7, (p.r + k * 7) * 0.7, p.seed, 0.2, 12),
+        { seed: p.seed, amp: 0.5, width: 1.3, alpha: (1 - k) * 0.5, double: false });
+    }
+    puffs = puffs.filter((p) => p.t < p.dur);
   }
 
   function updatePerson(p, dt) {
     if (!p.sprite) return;
-    if (p.appear < 1) p.appear = Math.min(1, p.appear + dt * 1.6);
+    if (p.appear < 1) p.appear = Math.min(1, p.appear + dt * 1.1);
     p.timer -= dt;
     if (p.state === "gather") {
       if (approach(p, p.goal, dt, 70, 160)) p.dir = Math.sign(player.x - p.x) || p.dir;
@@ -989,7 +1081,7 @@
 
   function updatePet(p, dt) {
     if (!p.sprite) return;
-    if (p.appear < 1) p.appear = Math.min(1, p.appear + dt * 1.6);
+    if (p.appear < 1) p.appear = Math.min(1, p.appear + dt * 1.1);
     if (p.jump > 0) { p.jump += dt * 2.5; if (p.jump >= 1) p.jump = 0; }
     p.timer -= dt;
     const [a, b] = areaOf(p);
@@ -1018,6 +1110,7 @@
   function cameraTarget() {
     let focus = player.x + player.vx * 0.35;
     if (meeting) focus = (player.x + meeting.thing.x) / 2;
+    else if (convo && convo.who !== "room") focus = (player.x + convo.who.x) / 2;
     if (town.worldWidth <= viewW) return (town.worldWidth - viewW) / 2;
     return Math.max(0, Math.min(town.worldWidth - viewW, focus - viewW / 2));
   }
@@ -1105,6 +1198,15 @@
   }, { passive: false });
 
   ui.exit.addEventListener("click", leaveHouse);
+
+  // sound can only start after the first touch or key press
+  const wake = () => Sound.init();
+  document.addEventListener("pointerdown", wake, true);
+  document.addEventListener("keydown", wake, true);
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest && e.target.closest("button");
+    if (b && !b.closest(".pad")) Sound.tick();
+  }, true);
   ui.rest.addEventListener("click", rest);
 
   // ---------- menu and journal ----------
@@ -1114,6 +1216,7 @@
     if (mode === "title" || (isBusy() && ui.menu.hidden)) return;
     ui.menu.hidden = false;
     resetArmed = false;
+    ui.menu.querySelector('[data-act="sound"]').textContent = Sound.muted ? "sound: off" : "sound: on";
     ui.menu.querySelector('[data-act="reset"]').textContent = "start over";
   });
   ui.menu.addEventListener("click", async (e) => {
@@ -1128,6 +1231,7 @@
     }
     ui.menu.hidden = true;
     if (act === "redraw") setRedraw(true);
+    if (act === "sound") { Sound.setMuted(!Sound.muted); return; }
     if (act === "export") { persist(); Save.exportFile(state); toast("save file downloaded"); }
     if (act === "import") ui.file.click();
   });
@@ -1237,10 +1341,19 @@
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.round(innerWidth * dpr);
     canvas.height = Math.round(innerHeight * dpr);
-    scale = Math.min(canvas.height / H, canvas.width / MIN_VIEW_W);
-    viewW = canvas.width / scale;
-    offY = canvas.height - H * scale;
+    baseScale = Math.min(canvas.height / H, canvas.width / MIN_VIEW_W);
+    baseOffY = canvas.height - H * baseScale;
+    applyZoom();
     if (town && player) snapCamera();
+  }
+
+  // Zooming keeps a point just above the street fixed on screen.
+  function applyZoom() {
+    const z = mode === "inside" ? 1 : zoom;
+    scale = baseScale * z;
+    viewW = canvas.width / scale;
+    const anchor = GROUND - 90;
+    offY = anchor * baseScale + baseOffY - anchor * scale;
   }
   addEventListener("resize", resize);
 
@@ -1251,14 +1364,22 @@
     clockTime += dt;
     if (!params.has("t")) elapsed += dt;
     updateIris(dt);
-    if (convo) { convo.t += dt; if (convo.t > convo.dur) advance(); }
+    const close = mode === "town" && !gathering && (convo || meeting || choosing) && !DrawPad.isOpen();
+    zoom += ((close ? 1.16 : 1) - zoom) * (1 - Math.exp(-dt * 2.6));
+    applyZoom();
+    typeBubbles(dt);
+    if (convo && convo.bubble && convo.bubble.shown >= convo.bubble.text.length) { convo.t += dt; if (convo.t > convo.dur) advance(); }
+
+    nextRainRoll -= dt;
+    if (nextRainRoll <= 0) { nextRainRoll = 90; if (Math.random() < 0.14) startRain(35 + Math.random() * 35); }
+    rain += ((clockTime < rainUntil ? 1 : 0) - rain) * (1 - Math.exp(-dt * 0.5));
 
     if (mode === "town") {
       updatePlayer(dt);
       people.forEach((p) => updatePerson(p, dt));
       pets.forEach((p) => updatePet(p, dt));
-      for (const t of [player, ...houses]) if (t.appear < 1) t.appear = Math.min(1, t.appear + dt * 1.5);
-      for (const d of decor) if (d.appear < 1) d.appear = Math.min(1, d.appear + dt * 1.6);
+      for (const t of [player, ...houses]) if (t.appear < 1) t.appear = Math.min(1, t.appear + dt * 1.0);
+      for (const d of decor) if (d.appear < 1) d.appear = Math.min(1, d.appear + dt * 1.1);
       checkEncounter();
       if (meeting && !meeting.opened) {
         meeting.t += dt;
@@ -1272,6 +1393,7 @@
         gathering.t += dt;
         if (gathering.t > 5 && !gathering.carded) {
           gathering.carded = true;
+          Sound.tune([72, 76, 79, 84, 83, 79, 76, 79, 77, 74, 71, 74, 72, 0, 76, 72]);
           showCards(town.ending).then(() => {
             gathering = null;
             people.forEach((p) => { p.state = "pause"; p.timer = 2 + Math.random() * 3; });
@@ -1287,6 +1409,10 @@
     } else if (mode === "inside" && insideHouse.inside.appear < 1) {
       insideHouse.inside.appear = Math.min(1, insideHouse.inside.appear + dt * 1.5);
     }
+
+    const tt = dayT(), nn = nightness(tt);
+    if (mode === "town") S.updateLife(dt, clockTime, camX, viewW, GROUND, tt > 0.04 && tt < 0.6 ? 1 : 0, nn, rain);
+    Sound.ambient({ day: tt > 0.04 && tt < 0.6 ? 1 : 0, night: nn, rain, inside: mode === "inside", quiet: mode === "title" || cardsOpen });
 
     bubbles.forEach((b) => { b.t -= dt; b.age += dt; });
     bubbles = bubbles.filter((b) => b.t > 0);
@@ -1313,7 +1439,10 @@
       drawInside();
     } else {
       ctx.setTransform(scale, 0, 0, scale, -camX * scale, offY);
-      S.back(ctx, camX, viewW, GROUND, clockTime);
+      S.sun(ctx, camX, viewW, t, clockTime, 1 - rain);
+      const pushers = [{ x: player.x, r: 36, s: player.sprite ? 0.45 + Math.min(0.6, Math.abs(player.vx) / 200) : 0 }];
+      for (const p of [...pets, ...people]) if (p.sprite && p.moving) pushers.push({ x: p.x, r: 30, s: 0.5 });
+      S.back(ctx, camX, viewW, GROUND, clockTime, pushers);
       houses.forEach(drawHouse);
       drawGroundDecor();
       drawLanterns();
@@ -1322,10 +1451,16 @@
       if (player.sprite) drawMover(player);
       drawCarried();
       drawEffects(dt);
+      drawPuffs(dt);
+      S.drawLife(ctx);
       S.front(ctx, camX, viewW, H, clockTime);
     }
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (rain > 0.01) {
+      ctx.fillStyle = `rgba(96, 100, 104, ${rain * 0.16})`;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
     if (a > 0.005) {
       ctx.fillStyle = `rgba(${r | 0},${g | 0},${b | 0},${mode === "inside" ? a * 0.45 : a})`;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -1335,7 +1470,9 @@
       ctx.setTransform(scale, 0, 0, scale, 0, offY);
     } else {
       ctx.setTransform(scale, 0, 0, scale, -camX * scale, offY);
+      S.stars(ctx, camX, viewW, night * (1 - rain), clockTime);
       drawGlows(night);
+      S.drawGlowLife(ctx, clockTime);
       hearts.forEach(drawHeart);
       if (started && !gathering) {
         for (const p of [...people, ...pets]) {
@@ -1443,7 +1580,7 @@
   // small hook for automated play-testing
   window.__town = {
     state: () => state, x: () => player && player.x, busy: () => isBusy(), talking: () => !!convo,
-    mode: () => mode, phase: () => phase(dayT()),
+    mode: () => mode, phase: () => phase(dayT()), rain: (sec) => startRain(sec), setTime: (t) => setTime(t),
     guide: () => { const t = player && guideTarget(); return t ? { x: t.x, id: t.id } : null; },
   };
 

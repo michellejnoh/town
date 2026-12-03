@@ -68,6 +68,7 @@ window.DrawPad = (() => {
       if (!open) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "z") { e.preventDefault(); undo(); }
     });
+    el.querySelectorAll(".pad-tools button").forEach((b) => b.addEventListener("click", () => window.Sound && Sound.tick()));
     refreshTools();
   }
 
@@ -122,8 +123,10 @@ window.DrawPad = (() => {
     if (!drawing) return;
     const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
     style();
+    let travelled = 0;
     for (const ev of events.length ? events : [e]) {
       const p = pos(ev);
+      travelled += Math.hypot(p.x - pts[pts.length - 1].x, p.y - pts[pts.length - 1].y);
       const last = pts[pts.length - 1];
       if (Math.hypot(p.x - last.x, p.y - last.y) < 1.5) continue;
       pts.push(p);
@@ -137,6 +140,18 @@ window.DrawPad = (() => {
       cx.quadraticCurveTo(p1.x, p1.y, m2.x, m2.y);
       cx.stroke();
     }
+    const r = cv.getBoundingClientRect();
+    lastSpeed = travelled * r.width / cv.width;
+    lastMove = performance.now();
+  }
+
+  // pencil sound follows how fast the pen moves
+  let lastSpeed = 0, lastMove = 0;
+  function scratchLoop() {
+    if (!open) { if (window.Sound) Sound.scratch(0); return; }
+    const idle = performance.now() - lastMove > 60;
+    if (window.Sound) Sound.scratch(drawing && !idle ? (erasing ? lastSpeed * 0.5 : lastSpeed) : 0);
+    requestAnimationFrame(scratchLoop);
   }
 
   function up() {
@@ -163,6 +178,7 @@ window.DrawPad = (() => {
 
   function finish() {
     if (isBlank()) {
+      if (window.Sound) Sound.tick();
       sheet.classList.remove("shake");
       void sheet.offsetWidth;
       sheet.classList.add("shake");
@@ -174,6 +190,7 @@ window.DrawPad = (() => {
   function close(result) {
     if (!open) return;
     open = false;
+    if (window.Sound) Sound.paper();
     el.classList.add("closing");
     el.classList.remove("open");
     setTimeout(() => {
@@ -203,6 +220,8 @@ window.DrawPad = (() => {
       cancelBtn.hidden = !opts.cancelable;
       el.hidden = false;
       open = true;
+      if (window.Sound) Sound.paper();
+      requestAnimationFrame(scratchLoop);
       requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("open")));
       return new Promise((resolve) => { resolver = resolve; });
     },
