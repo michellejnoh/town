@@ -1,0 +1,41 @@
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #f3eee4;
+  font-family: "Gaegu", "Comic Sans MS", system-ui, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+canvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  touch-action: none;
+  cursor: pointer;
+}
+
+#clock {
+  position: fixed;
+  top: max(14px, env(safe-area-inset-top));
+  right: 18px;
+  font-size: 18px;
+  color: #7a7164;
+  pointer-events: none;
+}
+
+#exit {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: 16px;
+  font: inherit;
+  font-size: 18px;
+  color: #4a443c;
+  background: #fbf7ef;
+  border: 1.5px solid #6d655a;
+  border-radius: 20px;
+  padding: 4px 16px 6px;
+  cursor: pointer;
+}

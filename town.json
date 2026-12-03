@@ -1,0 +1,61 @@
+{
+  "worldWidth": 3200,
+  "dayLengthSeconds": 360,
+
+  "player": { "id": "me", "name": "me", "x": 260, "height": 150, "speed": 230 },
+
+  "houses": [
+    {
+      "id": "bakery", "name": "bakery", "x": 760, "width": 300, "height": 320,
+      "items": [
+        { "name": "oven", "x": 0.12, "y": 0.38, "w": 0.24, "h": 0.42, "line": "Still warm. Someone baked this morning." },
+        { "name": "bread shelf", "x": 0.55, "y": 0.2, "w": 0.32, "h": 0.35, "line": "Three loaves left." }
+      ]
+    },
+    {
+      "id": "bookshop", "name": "bookshop", "x": 1550, "width": 280, "height": 340,
+      "items": [
+        { "name": "shelf", "x": 0.1, "y": 0.15, "w": 0.35, "h": 0.65, "line": "A whole shelf of dictionaries." },
+        { "name": "armchair", "x": 0.6, "y": 0.5, "w": 0.25, "h": 0.32, "line": "It's still warm from someone sitting here." }
+      ]
+    },
+    {
+      "id": "home", "name": "home", "x": 2450, "width": 260, "height": 290,
+      "items": [
+        { "name": "bed", "x": 0.55, "y": 0.55, "w": 0.35, "h": 0.28, "line": "Not sleepy yet." },
+        { "name": "window", "x": 0.12, "y": 0.18, "w": 0.25, "h": 0.28, "line": "You can see the whole street from here." }
+      ]
+    }
+  ],
+
+  "people": [
+    {
+      "id": "mina", "name": "mina", "x": 560, "route": [480, 980], "height": 150,
+      "lines": {
+        "morning": ["Good morning.", "The bakery opens soon."],
+        "day": ["Nice day for a walk.", "Have you met the cat yet?"],
+        "evening": ["The sky's turning orange."],
+        "night": ["Shouldn't you be home by now?"]
+      }
+    },
+    {
+      "id": "joon", "name": "joon", "x": 1350, "route": [1250, 1900], "height": 160,
+      "lines": {
+        "all": ["I'm looking for a word I forgot.", "Every street sounds different at night."]
+      }
+    },
+    {
+      "id": "hana", "name": "hana", "x": 2150, "route": [2000, 2300], "height": 140,
+      "lines": {
+        "morning": ["Morning!"],
+        "night": ["Listen. You can hear the river."],
+        "all": ["Hi.", "Bori ran off again."]
+      }
+    }
+  ],
+
+  "pets": [
+    { "id": "bori", "name": "bori", "x": 420, "area": [300, 1200], "height": 70, "says": ["woof", "wuf!"] },
+    { "id": "nabi", "name": "nabi", "x": 2000, "area": [1700, 2800], "height": 60, "says": ["mrrp", "meow"] }
+  ]
+}
