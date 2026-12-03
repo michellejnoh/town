@@ -4,36 +4,57 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="theme-color" content="#f3eee4">
+  <meta name="theme-color" content="#f4f1e8">
   <title>town</title>
-  <link rel="stylesheet" href="fonts/nanum-pen-script.css">
   <style>
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #f3eee4; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #f4f1e8; }
   </style>
 </head>
 <body>
   <canvas id="game"></canvas>
+  <div id="grain"></div>
 
   <div id="topbar">
-    <button id="menuBtn" class="chip" aria-label="menu">· · ·</button>
+    <button id="menuBtn" class="chip">menu</button>
+    <button id="journalBtn" class="chip" hidden>journal</button>
     <button id="exit" class="chip" hidden>back outside</button>
+    <button id="restBtn" class="chip" hidden>nap</button>
   </div>
   <div id="clock"></div>
-  <div id="hint" hidden></div>
-  <div id="toast" hidden></div>
+  <div id="hint" class="note" hidden></div>
+  <div id="toast" class="note" hidden></div>
 
-  <div id="menu" hidden>
-    <div class="menu-card">
+  <div id="choice" hidden></div>
+
+  <div id="menu" class="overlay" hidden>
+    <div class="card menu-card">
       <button data-act="redraw">redraw something</button>
+      <button data-act="export">save to a file</button>
+      <button data-act="import">load a save file</button>
       <button data-act="reset">start over</button>
       <button data-act="close">close</button>
     </div>
   </div>
 
+  <div id="journal" class="overlay" hidden>
+    <div class="card journal-card">
+      <div class="tabs">
+        <button class="tab on" data-tab="todo">to do</button>
+        <button class="tab" data-tab="book">sketchbook</button>
+        <button class="tab close" data-tab="close">close</button>
+      </div>
+      <div class="page" id="journalPage"></div>
+    </div>
+  </div>
+
+  <div id="cards" hidden><div class="card-text"></div><div class="card-tap">tap</div></div>
+
   <div id="title">
     <div class="t-name">town</div>
     <div class="t-sub">tap anywhere to begin</div>
   </div>
+
+  <input id="fileInput" type="file" accept="application/json,.json" hidden>
 
   <script>
     // Load everything with a fresh version tag, so updates are never stuck in the browser cache.
@@ -43,7 +64,7 @@
       css.rel = "stylesheet";
       css.href = "style.css?v=" + v;
       document.head.appendChild(css);
-      ["draw.js", "update.js", "game.js"].reduce(function (p, src) {
+      ["draw.js", "save.js", "scenery.js", "update.js", "game.js"].reduce(function (p, src) {
         return p.then(function () {
           return new Promise(function (resolve) {
             var s = document.createElement("script");

@@ -2,7 +2,7 @@
 // (or null if cancelled).
 
 window.DrawPad = (() => {
-  const COLORS = ["#3b3631", "#b5523b", "#d9a441", "#6f9a6a", "#4f74a8", "#d98c9a"];
+  const COLORS = ["#2c2b27", "#b5523b", "#d9a441", "#6f9a6a", "#4f74a8", "#d98c9a"];
   const SIZES = [5, 11, 22];
   const LONG_SIDE = 900;
 

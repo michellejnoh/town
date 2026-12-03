@@ -1,6 +1,20 @@
 {
   "worldWidth": 3700,
-  "dayLengthSeconds": 360,
+  "dayLengthSeconds": 420,
+
+  "intro": [
+    "There's a little town at the end of this road.",
+    "Lately, nobody there can remember what anything looks like.",
+    "Everything has faded to faint outlines.",
+    "Luckily, you brought a pencil."
+  ],
+  "ending": [
+    "Lanterns sway above the street.",
+    "One by one, everyone comes out to see.",
+    "The town remembers what it looks like now.",
+    "Because you drew it."
+  ],
+  "afterEnding": "the end. keep wandering as long as you like",
 
   "player": {
     "id": "me", "name": "you", "x": 200, "height": 150, "speed": 230,
@@ -8,18 +22,19 @@
   },
 
   "pets": [
-    { "id": "bori", "name": "bori", "x": 680, "area": [500, 1300], "height": 85,
-      "meet": "Something small is sniffing around.", "says": ["woof", "wuf!"] },
-    { "id": "nabi", "name": "nabi", "x": 2780, "area": [2500, 3300], "height": 75,
-      "meet": "Something is napping in the sun.", "says": ["mrrp", "meow"] }
+    { "id": "bori", "name": "bori", "x": 680, "area": [480, 1300], "height": 85,
+      "meet": "Something small is sniffing at your shoes.", "says": ["woof", "wuf!", "woof woof"] },
+    { "id": "nabi", "name": "nabi", "x": 2780, "area": [2550, 3200], "height": 75,
+      "meet": "Something is napping in a patch of sun.", "says": ["mrrp", "meow", "prrr"] }
   ],
 
   "people": [
     {
       "id": "mina", "name": "mina", "x": 1050, "route": [950, 1300], "height": 150,
-      "meet": "Someone is waiting by the road.",
+      "meet": "Someone is standing by the road, squinting.",
+      "hello": ["Oh! I can see myself again.", "You draw things back? Wonderful. I'm Mina. I run the bakery."],
       "lines": {
-        "morning": ["Good morning.", "The bakery opens soon."],
+        "morning": ["Morning! The first loaves are always the best."],
         "day": ["Nice day for a walk.", "Have you met the cat yet?"],
         "evening": ["The sky's turning orange."],
         "night": ["Shouldn't you be home by now?"]
@@ -27,18 +42,20 @@
     },
     {
       "id": "joon", "name": "joon", "x": 1950, "route": [1850, 2300], "height": 160,
-      "meet": "Someone is reading as they walk.",
+      "meet": "Someone is reading while walking.",
+      "hello": ["Huh. So that's what I look like. Taller than I thought.", "I'm Joon. I collect words."],
       "lines": {
-        "all": ["I'm looking for a word I forgot.", "Every street sounds different at night."]
+        "all": ["Every street sounds different at night.", "Did you know 'pencil' comes from the Latin for 'little tail'?"]
       }
     },
     {
       "id": "hana", "name": "hana", "x": 3050, "route": [2950, 3250], "height": 140,
       "meet": "Someone is humming to herself.",
+      "hello": ["Wow, do you draw everything you see?", "I'm Hana. I live in the last house."],
       "lines": {
         "morning": ["Morning!"],
         "night": ["Listen. You can hear the river."],
-        "all": ["Hi.", "Bori ran off again."]
+        "all": ["Hi again.", "I like your pencil."]
       }
     }
   ],
@@ -51,7 +68,93 @@
       "meet": "A tall, quiet building.",
       "inside": "A whole shelf of dictionaries." },
     { "id": "home", "name": "home", "x": 3450, "width": 260, "height": 290,
-      "meet": "The last house on the street.",
-      "inside": "You can see the whole street from here." }
+      "meet": "The last house on the street. It feels like yours.",
+      "inside": "You can see the whole street from here.",
+      "rest": true }
+  ],
+
+  "quests": [
+    {
+      "id": "sign", "giver": "mina", "type": "draw",
+      "journal": "Draw a new sign for the bakery",
+      "ask": ["The bakery's sign faded away with everything else.", "Could you draw us a new one?"],
+      "accept": "I'll draw it", "decline": "maybe later",
+      "remind": ["The sign! Whenever you're ready."],
+      "draw": { "title": "draw the bakery sign", "sub": "Something that says: fresh bread here.", "aspect": 1.4 },
+      "place": { "x": 1330, "height": 125 },
+      "done": ["Perfect! Now people can find us again."]
+    },
+    {
+      "id": "bread", "giver": "mina", "type": "deliver", "to": "joon", "after": ["quest:sign"],
+      "journal": "Bring Mina's bread to Joon",
+      "ask": ["One more favour?", "Joon forgets to eat when he reads. Would you take him a loaf?"],
+      "accept": "sure", "decline": "not now",
+      "remind": ["Joon is usually up the road, near the bookshop."],
+      "draw": { "title": "draw the loaf", "sub": "Fresh from the oven. What does it look like?", "aspect": 1.3 },
+      "carry": "Mina's bread",
+      "delivered": ["Bread? For me?", "Tell Mina thank you. I'd forgotten about lunch again."]
+    },
+    {
+      "id": "tree", "giver": "joon", "type": "draw", "after": ["quest:bread"],
+      "journal": "Draw a tree for Joon to read under",
+      "ask": ["It's too bright to read out here.", "There used to be a tree right here. Could you draw one?"],
+      "accept": "of course", "decline": "later",
+      "remind": ["A tree would be lovely."],
+      "draw": { "title": "draw a tree", "sub": "Big enough to sit under.", "aspect": 0.8 },
+      "place": { "x": 2130, "height": 280 },
+      "done": ["Shade! You're a kind of magician, aren't you."]
+    },
+    {
+      "id": "word", "giver": "joon", "type": "answer", "after": ["quest:tree", "house:bookshop"],
+      "journal": "Help Joon remember a lost word",
+      "ask": ["Can I ask you something? I've lost a word.", "It means the smell of rain on dry ground."],
+      "question": "Which word is it?",
+      "options": ["petrichor", "serendipity", "nostalgia"], "answer": 0,
+      "notSure": "not sure",
+      "wrong": ["Hmm, no. That one means something else.", "Come back if you think of it."],
+      "remind": ["That word... the smell of rain..."],
+      "done": ["Petrichor! That's it.", "Greek. Petra, stone, and ichor, the blood of the gods."]
+    },
+    {
+      "id": "bori", "giver": "hana", "type": "fetch", "pet": "bori", "after": ["pet:bori"],
+      "journal": "Find Bori and bring him to Hana",
+      "ask": ["Have you seen a small dog? His name is Bori.", "He wandered off toward the bakery. Could you bring him back?"],
+      "accept": "I'll find him", "decline": "not now",
+      "remind": ["Pet him, and he'll follow you anywhere."],
+      "newArea": [2900, 3350],
+      "done": ["Bori! You silly dog.", "Thank you. He never listens to me."]
+    },
+    {
+      "id": "moon", "giver": "hana", "type": "draw", "after": ["quest:bori"],
+      "journal": "Draw a moon for the night sky",
+      "ask": ["Nights here are so dark now.", "Even the moon faded. Would you draw a new one?"],
+      "accept": "I'll try", "decline": "later",
+      "remind": ["The moon. Whenever you're ready."],
+      "draw": { "title": "draw the moon", "sub": "It will rise when it gets dark.", "aspect": 1 },
+      "place": { "sky": true, "height": 95 },
+      "done": ["Look up tonight. I'll be watching for it."]
+    },
+    {
+      "id": "fish", "giver": "nabi", "type": "draw", "after": ["pet:nabi"],
+      "journal": "Find something for Nabi to eat",
+      "ask": ["The cat stares at you. Then at your pencil.", "It looks hungry."],
+      "accept": "draw a fish", "decline": "leave it",
+      "remind": ["Nabi is still staring at you."],
+      "draw": { "title": "draw a fish", "sub": "A snack for Nabi.", "aspect": 1.4 },
+      "place": { "eat": true },
+      "companion": true,
+      "done": ["mrrp!", "Nabi has decided you're its person now."]
+    },
+    {
+      "id": "lanterns", "giver": "mina", "type": "draw", "after": ["quest:word", "quest:moon", "quest:fish"],
+      "journal": "Draw a lantern for the festival of lights",
+      "ask": ["You've drawn half the town back!", "Tonight we'll have the festival of lights, like we used to.", "But the lanterns faded too. Could you draw one?"],
+      "accept": "yes!", "decline": "in a bit",
+      "remind": ["The lantern! Then we wait for dark."],
+      "draw": { "title": "draw a lantern", "sub": "We'll hang them all along the street.", "aspect": 0.75 },
+      "place": { "along": [480, 860, 1240, 1640, 2020, 2420, 2820, 3220, 3560], "height": 62 },
+      "ending": true,
+      "done": ["They're beautiful.", "The festival starts when it gets dark. You could nap at home until then."]
+    }
   ]
 }

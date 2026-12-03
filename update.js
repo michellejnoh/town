@@ -2,7 +2,7 @@
 // the game saves where you are and reloads itself, so you never need to refresh.
 
 window.AutoUpdate = (() => {
-  const FILES = ["index.html", "style.css", "draw.js", "update.js", "game.js", "town.json"];
+  const FILES = ["index.html", "style.css", "draw.js", "save.js", "scenery.js", "update.js", "game.js", "town.json"];
   const EVERY_MS = 30000;
   let base = null, hooks = null, pending = null, checking = false;
 
